@@ -133,7 +133,7 @@ It's a [Turborepo](https://turborepo.com) monorepo on pnpm workspaces. Install d
 - `pnpm test`: run every app's tests
 - `pnpm dev`: run every app in watch mode (copy `apps/schedule-proxy/.env.example` to `.env` first; the env is validated at startup against [`src/env/schema.ts`](apps/schedule-proxy/src/env/schema.ts))
 
-CI ([`ci.yaml`](.github/workflows/ci.yaml)) runs lint, typecheck, build and tests on every PR, and builds the `gateway` and `schedule-proxy` Docker images that Railway deploys.
+CI ([`ci.yaml`](.github/workflows/ci.yaml)) runs lint, typecheck, build and tests on every PR, on each Node version `📋 Plan` works out from `engines.node` and `.nvmrc`. `🚢 Containers` finds every tracked `*/Dockerfile` and `compose.yaml`: `🐳 Docker (<folder>)` builds each image Railway deploys, with the `.env.example` next to it, if there is one, as build args, and `🐙 Compose (<file>)` checks `compose.yaml` resolves.
 
 ## Credits
 
