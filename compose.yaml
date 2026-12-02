@@ -36,6 +36,8 @@ services:
     environment:
       PORT: "8080"
       TRANSIT_TRACKER_API_URL: "http://transit-tracker-api:3000"
+      # No OTLP receiver locally
+      OTEL_SDK_DISABLED: "true"
     ports:
       - "8080:8080"
 

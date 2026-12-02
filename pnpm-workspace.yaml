@@ -5,6 +5,8 @@ strictPeerDependencies: true
 
 allowBuilds:
   esbuild: true
+  # Its postinstall only checks the installed version; nothing is built
+  protobufjs: false
 
 catalog:
   typescript: ^7.0.2

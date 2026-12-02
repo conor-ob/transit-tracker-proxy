@@ -40,6 +40,14 @@ const FEEDS_CONFIG = `feeds:
           x-api-key: \${{NTA_API_KEY}}
 `;
 
+// Tracing gives a service the OTEL_* exporter variables on deploy, but
+// Railway's receiver accepts traces only, so the SDKs mustn't export metrics or
+// logs to it
+const TRACES_ONLY = {
+  OTEL_METRICS_EXPORTER: "none",
+  OTEL_LOGS_EXPORTER: "none",
+};
+
 export default defineRailway(() => {
   // Deploy a commit only once its GitHub checks (CI, Railway apply) pass
   const transitTracker = github("conor-ob/transit-tracker-proxy", {
@@ -90,9 +98,11 @@ export default defineRailway(() => {
   // unmodified transit-tracker-api
   const scheduleProxy = service("schedule-proxy", {
     source: transitTracker,
+    tracing: { enabled: true },
     env: {
       PORT: "8080",
       TRANSIT_TRACKER_API_URL: railwayPrivateNetworkingUrl(transitTrackerApi),
+      ...TRACES_ONLY,
     },
     build: {
       buildEnvironment: "V3",
@@ -110,10 +120,12 @@ export default defineRailway(() => {
   const gateway = service("gateway", {
     source: transitTracker,
     domains: [{ domain: "transit-tracker-proxy.conorob.me", port: 8080 }],
+    tracing: { enabled: true },
     env: {
       PORT: "8080",
       TRANSIT_TRACKER_API_URL: railwayPrivateNetworkingUrl(transitTrackerApi),
       SCHEDULE_PROXY_URL: railwayPrivateNetworkingUrl(scheduleProxy),
+      ...TRACES_ONLY,
     },
     build: {
       buildEnvironment: "V3",

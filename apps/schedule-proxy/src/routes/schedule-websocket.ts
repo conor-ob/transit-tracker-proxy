@@ -1,3 +1,4 @@
+import { context, SpanStatusCode } from "@opentelemetry/api";
 import type { FastifyInstance } from "fastify";
 import { type RawData, WebSocket } from "ws";
 
@@ -10,6 +11,7 @@ import {
   type Trip,
   toUpstreamRouteStopPairs,
 } from "~/schedule/route-stop-pairs";
+import { startWebSocketSession, tracer } from "~/telemetry";
 import { upstreamHeaders } from "~/upstream/headers";
 
 const UPSTREAM_MAX_LIMIT = 20;
@@ -53,12 +55,25 @@ function closeCodeToForward(code: number): number | undefined {
 }
 
 export default function (fastify: FastifyInstance, apiWsUrl: string) {
-  fastify.get("/", { websocket: true }, (device, request) => {
-    const api = new WebSocket(apiWsUrl, {
-      headers: upstreamHeaders(request.headers),
-    });
+  // @fastify/otel would open a root span for the upgrade that ends at once,
+  // so the session span below stands in for it
+  const options = { websocket: true, config: { otel: false } } as const;
+
+  fastify.get("/", options, (device, request) => {
+    const session = startWebSocketSession(request.headers, "/");
+
+    // Opened in the session's context, so the handshake is its client span and
+    // carries traceparent on to upstream
+    const api = context.with(
+      session.context,
+      () =>
+        new WebSocket(apiWsUrl, {
+          headers: upstreamHeaders(request.headers),
+        }),
+    );
 
     let subscription: Subscription | null = null;
+    let customizedSchedules = 0;
     const pending: string[] = [];
 
     const sendToApi = (out: string) => {
@@ -84,17 +99,25 @@ export default function (fastify: FastifyInstance, apiWsUrl: string) {
         return;
       }
 
+      const span = tracer.startSpan("schedule:subscribe", {}, session.context);
+
       let pairs: RouteStopPair[];
       try {
         pairs = parseRouteStopPairs(data.routeStopPairs);
       } catch (error) {
         if (error instanceof InvalidRouteStopPairError) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: error.message,
+          });
+          span.end();
           // Upstream's reply to a bad request, which leaves the connection open
           device.send(
             JSON.stringify({ kind: "invalidInput", error: error.message }),
           );
           return;
         }
+        span.end();
         throw error;
       }
 
@@ -107,7 +130,10 @@ export default function (fastify: FastifyInstance, apiWsUrl: string) {
           sortBy:
             data.sortByDeparture === true ? "departureTime" : "arrivalTime",
         };
+        session.span.setAttribute("schedule.route_stop_pairs", pairs.length);
       }
+      span.setAttribute("schedule.route_stop_pairs", pairs.length);
+      span.end();
 
       sendToApi(
         JSON.stringify({
@@ -140,6 +166,7 @@ export default function (fastify: FastifyInstance, apiWsUrl: string) {
         return;
       }
 
+      customizedSchedules += 1;
       device.send(
         JSON.stringify({
           ...message,
@@ -156,6 +183,13 @@ export default function (fastify: FastifyInstance, apiWsUrl: string) {
     });
 
     device.on("close", (code, reason) => {
+      // One attribute rather than a span per pushed schedule, which would pile
+      // up in memory on a session span that lasts for hours
+      session.span.setAttribute(
+        "schedule.customized_schedules",
+        customizedSchedules,
+      );
+      session.end(code);
       api.close(closeCodeToForward(code), reason);
     });
 
@@ -165,11 +199,13 @@ export default function (fastify: FastifyInstance, apiWsUrl: string) {
 
     device.on("error", (error) => {
       request.log.warn({ err: error }, "Device WebSocket error");
+      session.fail(error);
       api.terminate();
     });
 
     api.on("error", (error) => {
       request.log.error({ err: error }, "Upstream WebSocket error");
+      session.fail(error);
       device.close(1011);
     });
   });

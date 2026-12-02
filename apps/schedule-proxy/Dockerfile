@@ -46,4 +46,6 @@ WORKDIR /app/apps/schedule-proxy
 
 ENV NODE_ENV=production
 
-CMD ["node", "dist/index.mjs"]
+# The loader hook lets OpenTelemetry patch modules loaded with `import`, and
+# instrumentation.mjs starts the SDK before the app loads
+CMD ["node", "--experimental-loader=@opentelemetry/instrumentation/hook.mjs", "--import", "./dist/instrumentation.mjs", "dist/index.mjs"]

@@ -13,6 +13,14 @@
 
 # listens on the $PORT environment variable
 :{$PORT} {
+	# a server span per request, continuing the edge's traceparent and passing
+	# it on to the upstreams. The exporter reads the OTEL_* variables Railway sets
+	# on a traced service. The span is named after the method only, since paths
+	# carry route/stop pairs; the path is in its url.path attribute
+	tracing {
+		span {http.request.method}
+	}
+
 	log {
 		format json
 	}
