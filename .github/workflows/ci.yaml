@@ -122,7 +122,10 @@ jobs:
 
   # Railway builds these Dockerfiles on deploy, so build them here first.
   # Otherwise an auto-merged image update could break the build and only
-  # show up as a failed deploy on main. Built, never pushed, with no cache.
+  # show up as a failed deploy on main. Built with no cache.
+  # On a push to main, every image is also pushed to GHCR as
+  # ghcr.io/<repo>/<image>:<full sha>, which the home server deploys (homelab
+  # ADR-0027). All of them every time, so each commit has a full set.
   # Skipped when there are none, as an empty matrix is an error.
   docker:
     name: 🐳 Docker (${{ matrix.image }})
@@ -130,6 +133,11 @@ jobs:
     if: ${{ needs.containers.outputs.images != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ghcr.io/${{ github.repository }}/${{ matrix.image }}:${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,9 +163,20 @@ jobs:
               args+=(--build-arg "$key")
             done < <(sed -n 's/^\([A-Z0-9_]*\)=.*/\1/p' "$env_file")
           fi
-          docker build --file "$DOCKERFILE" "${args[@]}" .
+          docker build --platform linux/amd64 --file "$DOCKERFILE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$TAG" "${args[@]}" .
         env:
           DOCKERFILE: ${{ matrix.dockerfile }}
+
+      - name: Push image
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GITHUB_TOKEN"
+          docker push "$TAG"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Checks each compose file parses and resolves, without starting anything.
   compose:
