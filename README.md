@@ -1,6 +1,6 @@
 # transit-tracker-proxy
 
-A deployment of [tjhorner/transit-tracker-api](https://github.com/tjhorner/transit-tracker-api) configured for Irish public transport, using the National Transport Authority's GTFS and GTFS-Realtime feeds. It runs locally with Docker Compose and is deployed to [Railway](https://railway.com).
+A deployment of [tjhorner/transit-tracker-api](https://github.com/tjhorner/transit-tracker-api) configured for Irish public transport, using the National Transport Authority's GTFS and GTFS-Realtime feeds. It runs locally with Docker Compose, is deployed to [Railway](https://railway.com), and is ready to run on the home server built by [`conor-ob/homelab`](https://github.com/conor-ob/homelab).
 
 This repo doesn't fork the upstream source. It runs the published `ghcr.io/tjhorner/transit-tracker-api:main` image and only holds the feed configuration and deployment setup.
 
@@ -22,21 +22,17 @@ You need Docker, pnpm and an NTA API key, which you can get free from the [NTA d
    cp .env.example .env
    ```
 
-2. Run the database migrations and the first GTFS import. The import takes a few minutes. Run it again whenever you want fresh data:
+2. Start the stack. On an empty database, the one-shot `migrate` service runs the first GTFS import before the API starts, which takes a few minutes:
 
    ```sh
-   pnpm compose:sync
+   docker compose up --build
    ```
 
-3. Start the stack:
+   `pnpm compose:up` does the same in the background, without rebuilding.
 
-   ```sh
-   pnpm compose:up
-   ```
+The gateway listens on <http://localhost:8000> and routes as on Railway. The API is also on <http://localhost:3000>, and `schedule-proxy` on <http://localhost:8080> (WebSocket at the root and `/schedule/...`, with [Walk times](#walk-times) and [Direction filters](#direction-filters)). Every port is bound to `127.0.0.1`. To check it's running, open <http://localhost:8000/feeds>, which lists the configured feeds. The OpenAPI spec is served at `/openapi`.
 
-The API listens on <http://localhost:3000>, and `schedule-proxy` on <http://localhost:8080> (WebSocket at the root and `/schedule/...`, with [Walk times](#walk-times) and [Direction filters](#direction-filters)). To check it's running, open <http://localhost:3000/feeds>, which lists the configured feeds. The OpenAPI spec is served at `/openapi`.
-
-After the first import, the API syncs the feed daily at 03:00 UTC (`FEED_SYNC_SCHEDULE`). Stop the stack with `pnpm compose:down`. To wipe the local database as well, run `docker compose down -v`.
+`migrate` runs on every `up`: it applies the migrations, and imports only if no feed has ever synced (no row in `import_metadata`). After that, the API syncs the feed daily at 03:00 Irish time (`FEED_SYNC_SCHEDULE`, with `TZ=Europe/Dublin`). Run `pnpm compose:sync` to migrate and sync now. Stop the stack with `pnpm compose:down`. To wipe the local database as well, run `docker compose down -v`.
 
 ## Deploying to Railway
 
@@ -74,6 +70,23 @@ These are `preserve()` in the config, so they're set in the Railway dashboard an
 1. Set the secrets above on the `transit-tracker-api` service.
 2. Run the first GTFS import: `railway ssh --service transit-tracker-api`, then `node ./dist/cli sync`.
 3. Add the DNS records Railway shows for the `gateway` service's custom domain, `transit-tracker-proxy.conorob.me`, at your DNS provider.
+
+## Running on the home server
+
+The home server runs this repo's [`compose.yaml`](compose.yaml) as a stack, following homelab's [ADR-0027](https://github.com/conor-ob/homelab/blob/main/docs/adr/0027-stacks-deploy-on-merge.md): every minute it checks `main`, waits for CI's images for the new commit, and runs `docker compose up -d --wait --no-build` with `GIT_SHA` set to it. The same file runs locally. The differences come from `.env`:
+
+| | Local | Server |
+| - | - | - |
+| `.env` | copied from [`.env.example`](.env.example) | rendered from [`.env.tpl`](.env.tpl) with `op inject` |
+| `schedule-proxy`, `gateway` | built, tagged `:local` | pulled from `ghcr.io/conor-ob/transit-tracker-proxy/<image>:$GIT_SHA` |
+| `cloudflared` | off | on, with `COMPOSE_PROFILES=tunnel` |
+
+- **cloudflared** runs a remotely managed Cloudflare Tunnel with `TUNNEL_TOKEN`. Its hostname routing, `transit-tracker-proxy.conorob.me` to `http://gateway:8080`, lives in the Cloudflare dashboard. The server takes no inbound connections.
+- **Images**: CI ([`ci.yaml`](.github/workflows/ci.yaml)) builds both images for `linux/amd64` on every push to `main` and pushes them to GHCR tagged with the full commit SHA. Both packages are set to public in their GitHub package settings, so the server pulls them without a credential. The server never builds.
+- **Restarts and health**: every long-running service has `restart: unless-stopped`, so the stack comes back after the server's 04:00 reboot, and a healthcheck, so `--wait` fails the deploy if one doesn't come up.
+- **Migrations**: `migrate` is the `preDeploy` Railway runs, plus the first import on an empty database. `transit-tracker-api` waits for it with `service_completed_successfully`. Compose replaces a changed container before it checks that condition, though, so to keep the old `transit-tracker-api` running when a migration fails, run `docker compose run --rm migrate` before `up`.
+- **Feed sync**: `TZ=Europe/Dublin` keeps the 03:00 sync at 03:00 Irish time all year, clear of the 04:00 reboot. Renovate automerges only between 05:00 and 07:59 Irish time, so an image bump never deploys during the sync.
+- **Secrets**: `.env.tpl` holds only `op://Homelab/...` references and plain settings. `NTA_API_KEY` and `INTERNAL_API_KEY` are the [Railway secrets](#secrets), and `TUNNEL_TOKEN` is the tunnel's token.
 
 ## Using it with a Transit Tracker board
 
@@ -133,7 +146,7 @@ It's a [Turborepo](https://turborepo.com) monorepo on pnpm workspaces. Install d
 - `pnpm test`: run every app's tests
 - `pnpm dev`: run every app in watch mode (copy `apps/schedule-proxy/.env.example` to `.env` first; the env is validated at startup against [`src/env/schema.ts`](apps/schedule-proxy/src/env/schema.ts))
 
-CI ([`ci.yaml`](.github/workflows/ci.yaml)) runs lint, typecheck, build and tests on every PR, on each Node version `📋 Plan` works out from `engines.node` and `.nvmrc`. `🚢 Containers` finds every tracked `*/Dockerfile` and `compose.yaml`: `🐳 Docker (<folder>)` builds each image Railway deploys, with the `.env.example` next to it, if there is one, as build args, and `🐙 Compose (<file>)` checks `compose.yaml` resolves.
+CI ([`ci.yaml`](.github/workflows/ci.yaml)) runs lint, typecheck, build and tests on every PR, on each Node version `📋 Plan` works out from `engines.node` and `.nvmrc`. `🚢 Containers` finds every tracked `*/Dockerfile` and `compose.yaml`: `🐳 Docker (<folder>)` builds each image Railway deploys, with the `.env.example` next to it, if there is one, as build args, and on a push to `main` pushes it to `ghcr.io/conor-ob/transit-tracker-proxy/<folder>:<sha>` for the home server. `🐙 Compose (<file>)` checks `compose.yaml` resolves.
 
 ## Credits
 

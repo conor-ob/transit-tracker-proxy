@@ -1,43 +1,143 @@
+# One file for local dev and the home server (homelab ADR-0027). The
+# differences come from .env: the server sets GIT_SHA to the deployed commit,
+# COMPOSE_PROFILES=tunnel and the secrets from .env.tpl.
+
+x-transit-tracker-api: &transit-tracker-api
+  image: ghcr.io/tjhorner/transit-tracker-api:main@sha256:4bd9cbc23633bd2be1c6aaaee0207be08baa4d1e5e956cdd24c285a5b4916881
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  environment: &transit-tracker-api-env
+    REDIS_URL: "redis://redis:6379"
+    DATABASE_URL: "postgres://postgres:postgres@postgres:5432/gtfs?sslmode=disable"
+    LOG_JSON: "true"
+    FEEDS_CONFIG: |
+      feeds:
+        nta:
+          name: Transport for Ireland
+          description: Ireland
+          gtfs:
+            static:
+              url: https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip
+            rtTripUpdates:
+              url: https://api.nationaltransport.ie/gtfsr/v2/TripUpdates
+              headers:
+                # Quoted, or an all-digit key (like .env.example's) parses
+                # as a number and upstream rejects the feed
+                x-api-key: "${NTA_API_KEY}"
+
 services:
+  # Railway's preDeploy, plus the first import on an empty database. Runs on
+  # every `up`, and transit-tracker-api only starts once it succeeds. `up`
+  # replaces a changed container before checking that, so to keep the old
+  # transit-tracker-api running when a migration fails, run
+  # `docker compose run --rm migrate` before `up`.
+  migrate:
+    <<: *transit-tracker-api
+    entrypoint: ["sh", "/migrate.sh"]
+    volumes:
+      - "./scripts/migrate.sh:/migrate.sh:ro"
+    restart: "no"
+
   transit-tracker-api:
-    image: ghcr.io/tjhorner/transit-tracker-api:main@sha256:4bd9cbc23633bd2be1c6aaaee0207be08baa4d1e5e956cdd24c285a5b4916881
+    <<: *transit-tracker-api
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
+      migrate:
+        condition: service_completed_successfully
     environment:
-      REDIS_URL: "redis://redis:6379"
-      DATABASE_URL: "postgres://postgres:postgres@postgres:5432/gtfs?sslmode=disable"
+      <<: *transit-tracker-api-env
+      # 03:00 Irish time all year, clear of the server's 04:00 reboot. The
+      # image has no tzdata, but Node's ICU resolves TZ, and upstream's cron
+      # runs on the process's local time
+      TZ: "Europe/Dublin"
       FEED_SYNC_SCHEDULE: "0 3 * * *"
       GTFS_RT_MIN_CACHE_AGE: "60s"
-      LOG_JSON: "true"
-      FEEDS_CONFIG: |
-        feeds:
-          nta:
-            name: Transport for Ireland
-            description: Ireland
-            gtfs:
-              static:
-                url: https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip
-              rtTripUpdates:
-                url: https://api.nationaltransport.ie/gtfsr/v2/TripUpdates
-                headers:
-                  x-api-key: ${NTA_API_KEY}
+      # Behind the gateway, so trust its X-Forwarded-For
+      TRUST_PROXY: "true"
+      # Empty locally, which leaves internal endpoints open
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
 
   schedule-proxy:
     build:
       context: .
       dockerfile: apps/schedule-proxy/Dockerfile
+    image: ghcr.io/conor-ob/transit-tracker-proxy/schedule-proxy:${GIT_SHA:-local}
     depends_on:
-      - transit-tracker-api
+      transit-tracker-api:
+        condition: service_healthy
     environment:
       PORT: "8080"
       TRANSIT_TRACKER_API_URL: "http://transit-tracker-api:3000"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # Routes as on Railway: WebSocket upgrades and /schedule/* to schedule-proxy,
+  # everything else to transit-tracker-api
+  gateway:
+    build:
+      context: .
+      dockerfile: apps/gateway/Dockerfile
+    image: ghcr.io/conor-ob/transit-tracker-proxy/gateway:${GIT_SHA:-local}
+    depends_on:
+      transit-tracker-api:
+        condition: service_healthy
+      schedule-proxy:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      TRANSIT_TRACKER_API_URL: "http://transit-tracker-api:3000"
+      SCHEDULE_PROXY_URL: "http://schedule-proxy:8080"
+    ports:
+      - "127.0.0.1:8000:8080"
+    # /healthz is proxied to transit-tracker-api, as Railway's check is
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # Publishes the gateway at transit-tracker-proxy.conorob.me. The tunnel is
+  # remotely managed: its hostname routing (to http://gateway:8080) lives in
+  # the Cloudflare dashboard. Only on the server, which sets
+  # COMPOSE_PROFILES=tunnel
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    profiles: ["tunnel"]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+      # `tunnel ready` reads the same variable, so it checks this server
+      TUNNEL_METRICS: "127.0.0.1:2000"
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
 
   postgres:
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -54,11 +154,18 @@ services:
       interval: 2s
       timeout: 5s
       retries: 15
+    restart: unless-stopped
 
   redis:
     image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
     expose:
       - "6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
 
 volumes:
   db:
