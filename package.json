@@ -6,11 +6,11 @@
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "12.26.0",
+      "version": "12.27.0",
       "onFail": "download"
     }
   },
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.27.0",
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "railway": "^3.20.3",
