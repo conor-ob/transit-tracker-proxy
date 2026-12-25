@@ -3,7 +3,7 @@
 # Applies Direction filters to the schedule between the gateway and transit-tracker-api.
 # Built from the repo root so turbo can prune the workspace down to this app
 
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS base
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS base
 RUN apk add --no-cache libc6-compat
 # Use the pnpm version pinned in package.json#packageManager
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -34,7 +34,7 @@ RUN rm -rf ./**/*/src
 
 
 # Run schedule-proxy as a non-root user
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS runner
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runner
 
 RUN addgroup --system --gid 1001 nodejs \
     && adduser --system --uid 1001 nodejs
