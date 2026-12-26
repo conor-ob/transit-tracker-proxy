@@ -21,7 +21,7 @@
     "@total-typescript/tsconfig": "^1.0.4",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "tsdown": "^0.23.10",
+    "tsdown": "^0.23.11",
     "tsx": "^4.23.16",
     "typescript": "catalog:",
     "vitest": "^5.1.2"
