@@ -1,13 +1,13 @@
 # global options
 {
-	admin off # theres no need for the admin api in railway's environment
+	admin off # theres no need for the admin api
 	persist_config off # storage isn't persistent anyway
-	auto_https off # railway handles https for us, this would cause issues if left enabled
+	auto_https off # railway or the cloudflare tunnel handles https for us, this would cause issues if left enabled
 	log {
 		format json
 	}
 	servers {
-		trusted_proxies static private_ranges # trust railway's proxy
+		trusted_proxies static private_ranges # trust railway's proxy or cloudflared
 	}
 }
 
@@ -38,7 +38,7 @@
 		}
 	}
 
-	# proxy everything else to transit-tracker-api over private networking
+	# proxy everything else to transit-tracker-api over the private network
 	handle {
 		reverse_proxy {$TRANSIT_TRACKER_API_URL} {
 			header_up Host {upstream_hostport}
